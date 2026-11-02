@@ -1,0 +1,52 @@
+.pio_version 0
+.program adc_sample
+/*
+ * SCLK (Side set 1)
+ * CS (Side set 0)
+ */
+.side_set 2
+
+public entry_point:
+.wrap_target
+    set x, 15           side 0b01
+    nop                 side 0b10
+convert:
+    nop                 side 0b00
+    jmp x-- convert     side 0b10
+
+    set y, 15           side 0b00
+data:
+    in pins, 1          side 0b10
+    jmp y-- data        side 0b00
+.wrap
+
+% c-sdk {
+    #include "hardware/clocks.h"
+    #include "hardware/gpio.h"
+
+    static inline void pio_adc_sample_init(PIO pio, uint sm, uint offset, uint sclk, uint cs, uint sdo, uint sclk_hz) {
+        // Side-set drives CS on bit 0 and SCLK on bit 1, so the two pins must be consecutive
+        assert(sclk == cs + 1);
+
+        // CS and SCLK are outputs (start with both low), SDO is an input
+        pio_sm_set_pins_with_mask(pio, sm, 0, (1u << cs) | (1u << sclk));
+        pio_sm_set_pindirs_with_mask(pio, sm, (1u << cs) | (1u << sclk), (1u << cs) | (1u << sclk) | (1u << sdo));
+        pio_gpio_init(pio, cs);
+        pio_gpio_init(pio, sclk);
+        pio_gpio_init(pio, sdo);
+
+        pio_sm_config c = adc_sample_program_get_default_config(offset);
+        sm_config_set_sideset_pins(&c, cs);
+        sm_config_set_in_pins(&c, sdo);
+        // Shift left (MSB first), autopush after each 16-bit sample
+        sm_config_set_in_shift(&c, false, true, 16);
+        // Receive only, so use the TX FIFO as extra RX depth
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+        // Each SCLK period is 2 instruction cycles
+        float div = (float)clock_get_hz(clk_sys) / (2 * sclk_hz);
+        sm_config_set_clkdiv(&c, div);
+
+        pio_sm_init(pio, sm, offset + adc_sample_offset_entry_point, &c);
+        pio_sm_set_enabled(pio, sm, true);
+    }
+%}

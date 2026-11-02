@@ -1,0 +1,46 @@
+#include "adc_sample.pio.h"
+
+#include "hardware/pio.h"
+#include "pico/stdlib.h"
+
+#include <stdio.h>
+
+// RX FIFO is joined with the TX FIFO, giving 8 entries
+#define ADC_FIFO_DEPTH 8
+
+void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
+    // Discard stale samples so the returned set is contiguous and fresh
+    pio_sm_clear_fifos(pio, sm);
+
+    while (!pio_sm_is_rx_fifo_full(pio, sm)) {
+        tight_loop_contents();
+    }
+
+    // Autopush shifts left by 16, so each sample sits in the low 16 bits
+    for (int i = 0; i < ADC_FIFO_DEPTH; i++) {
+        samples[i] = (uint16_t) pio_sm_get(pio, sm);
+    }
+}
+
+int main() {
+    stdio_init_all();
+
+    PIO pio = pio0;
+    uint sm = 0;
+    uint cs = 1;
+    uint sclk = 2;
+    uint sdo = 3;
+    uint sclk_hz = 1000000;
+    uint offset = pio_add_program(pio, &adc_sample_program);
+
+    pio_adc_sample_init(pio, sm, offset, sclk, cs, sdo, sclk_hz);
+
+    uint16_t samples[ADC_FIFO_DEPTH];
+    while (true) {
+        get_sample_from_adc(pio, sm, samples);
+        for (int i = 0; i < ADC_FIFO_DEPTH; i++) {
+            printf("%u ", samples[i]);
+        }
+        printf("\n");
+    }
+}
