@@ -1,23 +1,47 @@
 .pio_version 0
 .program adc_sample
-/*
- * SCLK (Side set 1)
- * CS (Side set 0)
- */
+
+; Reads one 16-bit sample per frame from an external SPI-style ADC.
+;
+; Pin mapping (side-set, CS and SCLK must be consecutive):
+;   - side-set bit 0: CS   (active low)
+;   - side-set bit 1: SCLK
+;   - IN pin 0:       SDO
+;
+; Every instruction is one half of an SCLK period, so the clock divider is
+; set for 2 instruction cycles per SCLK period. Each frame is 33 SCLK periods:
+;
+;   1 period   CS high (deselect), SCLK idle low
+;   16 clocks  CS low, ADC converts the analog input (SDO is ignored)
+;   16 clocks  CS low, ADC shifts out one bit on each SCLK rising edge,
+;              which is sampled during the following SCLK low half
+;
+; Autopush must be enabled with a threshold of 16, shifting left (MSB first).
+
 .side_set 2
+
+.define CS_HIGH   0b01
+.define SCLK_LOW  0b00
+.define SCLK_HIGH 0b10
 
 public entry_point:
 .wrap_target
-    set x, 15           side 0b01
-    nop                 side 0b10
-convert:
-    nop                 side 0b00
-    jmp x-- convert     side 0b10
+    ; Deselect the ADC for one full SCLK period to end the previous sample
+    set x, 15               side CS_HIGH   [1]
 
-    set y, 15           side 0b00
-data:
-    in pins, 1          side 0b10
-    jmp y-- data        side 0b00
+    ; Conversion: 16 clocks, nothing to read
+convert:
+    nop                     side SCLK_LOW
+    jmp x-- convert         side SCLK_HIGH
+
+    ; Data: 16 clocks. The first rising edge is issued before the loop so that
+    ; each read lands in the low half right after the edge that output its bit
+    set y, 14               side SCLK_LOW
+    nop                     side SCLK_HIGH
+read_bit:
+    in pins, 1              side SCLK_LOW
+    jmp y-- read_bit        side SCLK_HIGH
+    in pins, 1              side SCLK_LOW   ; Last bit, autopush fires here
 .wrap
 
 % c-sdk {
