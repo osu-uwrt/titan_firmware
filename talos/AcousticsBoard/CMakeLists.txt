@@ -42,6 +42,8 @@ pico_set_program_name(template_project "Template Project")  # TODO: Set the proj
 titan_use_upload_tool(template_project)
 titan_enable_bootloader(template_project can)  # TODO: Select the same transport as below, or remove this line if using USB
 
+pico_generate_pio_header(template_project $(CMAKE_CURRENT_LIST_DIR)/src/adc_sample.pio)
+
 # Define linking and targets
 pico_add_extra_outputs(template_project)
 target_link_libraries(template_project PUBLIC

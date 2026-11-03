@@ -10,9 +10,6 @@
 
 void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
     // Discard stale samples so the returned set is contiguous and fresh
-    while (!pio_sm_is_rx_fifo_full(pio, sm)) {
-        tight_loop_contents();
-    }
     pio_sm_clear_fifos(pio, sm);
 
     while (!pio_sm_is_rx_fifo_full(pio, sm)) {
