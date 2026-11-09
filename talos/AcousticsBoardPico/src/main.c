@@ -8,6 +8,8 @@
 #include <stdio.h>
 
 const uint LED_PIN = PICO_DEFAULT_LED_PIN;
+const uint RX_WAIT_TIME_MS = 1000;
+absolute_time_t rx_wait_time = { 0 };
 
 // RX FIFO is joined with the TX FIFO, giving 8 entries
 #define ADC_FIFO_DEPTH 8
@@ -18,6 +20,10 @@ void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
 
     while (!pio_sm_is_rx_fifo_full(pio, sm)) {
         tight_loop_contents();
+        if (timer_ready(&rx_wait_time, RX_WAIT_TIME_MS, false)) {
+            memset(samples, 0, sizeof(samples));
+            return;
+        }
     }
 
     // Autopush shifts left by 16, so each sample sits in the low 16 bits
@@ -34,7 +40,6 @@ int main() {
     printf("%s\n", FULL_BUILD_TAG);
 
     bool value = true;
-    stdio_init_all();
 
     PIO pio = pio0;
     uint sm = 0;
