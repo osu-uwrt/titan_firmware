@@ -1,5 +1,4 @@
 #include "adc_sample.pio.h"
-#include "ros.h"
 
 #include "hardware/pio.h"
 #include "hardware/watchdog.h"
@@ -9,7 +8,6 @@
 
 #include <stdio.h>
 
-const uint LED_PIN = PICO_DEFAULT_LED_PIN;
 const uint RX_WAIT_TIME_MS = 1000;
 absolute_time_t rx_wait_time = { 0 };
 
@@ -29,7 +27,8 @@ absolute_time_t rx_wait_time = { 0 };
 static bool timer_ready(absolute_time_t *next_fire_ptr, uint32_t interval_ms, bool error_on_miss) {
     absolute_time_t time_tmp = *next_fire_ptr;
     if (time_reached(time_tmp)) {
-        bool is_first_fire = is_nil_time(time_tmp);
+        if (is_nil_time(time_tmp))
+            return false;
         time_tmp = delayed_by_ms(time_tmp, interval_ms);
         if (time_reached(time_tmp)) {
             unsigned int i = 0;
@@ -37,12 +36,7 @@ static bool timer_ready(absolute_time_t *next_fire_ptr, uint32_t interval_ms, bo
                 time_tmp = delayed_by_ms(time_tmp, interval_ms);
                 i++;
             }
-            if (!is_first_fire) {
-                LOG_WARN("Missed %u runs of %s timer 0x%p", i, (error_on_miss ? "critical" : "non-critical"),
-                         next_fire_ptr);
-                if (error_on_miss)
-                    safety_raise_fault_with_arg(FAULT_TIMER_MISSED, next_fire_ptr);
-            }
+            printf("Missed %u runs", i);
         }
         *next_fire_ptr = time_tmp;
         return true;
@@ -64,11 +58,12 @@ static bool timer_ready(absolute_time_t *next_fire_ptr, uint32_t interval_ms, bo
 void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
     // Discard stale samples so the returned set is contiguous and fresh
     pio_sm_clear_fifos(pio, sm);
+    rx_wait_time = make_timeout_time_ms(RX_WAIT_TIME_MS);
 
     while (!pio_sm_is_rx_fifo_full(pio, sm)) {
         tight_loop_contents();
-        if (timer_ready(&rx_wait_time, RX_WAIT_TIME_MS, false)) {
-            memset(samples, 0, sizeof(samples));
+        if (time_reached(rx_wait_time)) {
+            memset(samples, 0, sizeof(uint16_t) * ADC_FIFO_DEPTH);
             return;
         }
     }
@@ -82,11 +77,7 @@ void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
 int main() {
     watchdog_enable(5000, true);
     stdio_init_all();
-    gpio_init(LED_PIN);
-    gpio_set_dir(LED_PIN, GPIO_OUT);
     printf("%s\n", FULL_BUILD_TAG);
-
-    bool value = true;
 
     PIO pio = pio0;
     uint sm = 0;

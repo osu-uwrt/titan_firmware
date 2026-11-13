@@ -35,11 +35,11 @@ convert:
 
     ; Data: 16 clocks. The first rising edge is issued before the loop so that
     ; each read lands in the low half right after the edge that output its bit
-    set y, 14               side SCLK_LOW
+    set x, 14               side SCLK_LOW
     nop                     side SCLK_HIGH
 read_bit:
     in pins, 1              side SCLK_LOW
-    jmp y-- read_bit        side SCLK_HIGH
+    jmp x-- read_bit        side SCLK_HIGH
     in pins, 1              side SCLK_LOW   ; Last bit, autopush fires here
 .wrap
 
@@ -51,13 +51,6 @@ read_bit:
         // Side-set drives CS on bit 0 and SCLK on bit 1, so the two pins must be consecutive
         assert(sclk == cs + 1);
 
-        // CS and SCLK are outputs (start with both low), SDO is an input
-        pio_sm_set_pins_with_mask(pio, sm, 0, (1u << cs) | (1u << sclk));
-        pio_sm_set_pindirs_with_mask(pio, sm, (1u << cs) | (1u << sclk), (1u << cs) | (1u << sclk) | (1u << sdo));
-        pio_gpio_init(pio, cs);
-        pio_gpio_init(pio, sclk);
-        pio_gpio_init(pio, sdo);
-
         pio_sm_config c = adc_sample_program_get_default_config(offset);
         sm_config_set_sideset_pins(&c, cs);
         sm_config_set_in_pins(&c, sdo);
@@ -68,6 +61,13 @@ read_bit:
         // Each SCLK period is 2 instruction cycles
         float div = (float)clock_get_hz(clk_sys) / (2 * sclk_hz);
         sm_config_set_clkdiv(&c, div);
+
+        // CS and SCLK are outputs (start with both low), SDO is an input
+        pio_sm_set_pins_with_mask(pio, sm, 0, (1u << cs) | (1u << sclk));
+        pio_sm_set_pindirs_with_mask(pio, sm, (1u << cs) | (1u << sclk), (1u << cs) | (1u << sclk) | (1u << sdo));
+        pio_gpio_init(pio, cs);
+        pio_gpio_init(pio, sclk);
+        pio_gpio_init(pio, sdo);
 
         pio_sm_init(pio, sm, offset + adc_sample_offset_entry_point, &c);
         pio_sm_set_enabled(pio, sm, true);
