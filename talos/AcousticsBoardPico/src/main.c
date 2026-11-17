@@ -1,5 +1,6 @@
 #include "adc_sample.pio.h"
 
+// #include "hardware/dma.h"
 #include "hardware/pio.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
@@ -14,37 +15,9 @@ absolute_time_t rx_wait_time = { 0 };
 // RX FIFO is joined with the TX FIFO, giving 8 entries
 #define ADC_FIFO_DEPTH 8
 
-/**
- * @brief Check if a timer is ready. If so advance it to the next interval.
- *
- * This will also raise a fault if timers are missed
- *
- * @param next_fire_ptr A pointer to the absolute_time_t holding the time the timer should next fire
- * @param interval_ms The interval the timer fires at
- * @return true The timer has fired, any action which was waiting for this timer should occur
- * @return false The timer has not fired
- */
-static bool timer_ready(absolute_time_t *next_fire_ptr, uint32_t interval_ms, bool error_on_miss) {
-    absolute_time_t time_tmp = *next_fire_ptr;
-    if (time_reached(time_tmp)) {
-        if (is_nil_time(time_tmp))
-            return false;
-        time_tmp = delayed_by_ms(time_tmp, interval_ms);
-        if (time_reached(time_tmp)) {
-            unsigned int i = 0;
-            while (time_reached(time_tmp)) {
-                time_tmp = delayed_by_ms(time_tmp, interval_ms);
-                i++;
-            }
-            printf("Missed %u runs", i);
-        }
-        *next_fire_ptr = time_tmp;
-        return true;
-    }
-    else {
-        return false;
-    }
-}
+// void setup_dma() {
+//     int chan = dma_claim_unused_channel(true);
+// }
 
 /**
  * @brief Get samples from the ADC. Waits for Rx to be full (8 samples)
