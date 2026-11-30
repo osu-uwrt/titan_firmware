@@ -33,7 +33,9 @@
 #define CONTROLLER_WATCHDOG_PERIOD_MS 3
 #define PEAK_CURRENT_STAGGER_MS 10
 
-#define LED_UPDATE_INTERVAL_MS 50
+// CHANGED:
+// #define LED_UPDATE_INTERVAL_MS 50
+
 #define LED_TIMER_PERIOD_TICKS                                                                                         \
     120  // Note this should be less than 256 to avoid multiplication overflows and divisible by 2
 #define LED_FAST_FLASH_PERIOD 6   // This should be divisible by 2 and LED_TIMER_PERIOD_TICKS divisible by this
@@ -43,9 +45,10 @@
 #define LED_FLASH_PULSE_PERIOD 6  // Note this should be less than 256 to avoid multiplication overflows
 #define LED_FLASH_PULSE_COUNT 2
 
-#define SINGLETON_FLASH_PERIOD_MS 10
+#define SINGLETON_FLASH_PERIOD_MS 25  // was 10
+// CHANGED:
 #define LOOPS_PER_SINGLETON 5                  // Number of main loops until the next singleton is allowed
-#define TEMP_AND_DEPTH_MONITOR_PERIOD_MS 1000  // seems a little high
+#define TEMP_AND_DEPTH_MONITOR_PERIOD_MS 1000  // 1 second is alright
 
 //
 // Depth brightness adjustment
@@ -71,8 +74,6 @@ static repeating_timer_t controller_watchdog_timer, singleton_flash_timer;
 
 // status_update_timer, temperature_monitor_timer, depth_monitor_timer
 
-static repeating_timer_t controller_watchdog_timer;
-
 typedef struct led_rgb_t {
     uint8_t red;
     uint8_t green;
@@ -83,7 +84,6 @@ typedef struct led_rgb_t {
 volatile bool led_enabled;
 enum status_mode led_mode;
 static led_rgb_t rgb_target;
-
 uint led_timer;
 
 // Flash State Config
@@ -116,173 +116,118 @@ float curr_al_temp = 0.0f;
  *
  * @note inline is debatable since compiler will (pretty likely) ignore it,
  *       especially if the function itself somehow becomes more complex or looped.
+ *
+ * @todo make it have a clearer/better name than force.
  */
 #define led_force_inline static inline
 
-/**
- * @brief Executes the squaring of parameter x and returns it.
- *
- * @note Although pow() does exist, doing integer promotion and bit shifting often is more efficient and faster to
- *       execute.
- *
- * @param x[in] The number that you want to have squared.
- * @return (uint) The value that will be the result of that squaring.
- */
+// modified square formula that also performs shifting to help smoothen out the breathing mode of the LEDs
 led_force_inline uint _led_square_value(uint x) {
-    return (((uint32_t) x) * ((uint32_t) x));
+    return (((uint32_t) x) * ((uint32_t) x) >> 8);
 }
 
-/**
- * @brief Calculates and returns the new color value based on the color rising and the breathe mode of the LED driver.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param color[in] The current color value that you have.
- * @param timer[in] The value that will be taken as the time that you want to find the new color at.
- *
- * @return uint The next color that would be given the ```timer```'s argued time and the argued ```color``` value.
- */
 led_force_inline uint _calculate_breathe_rising_fade(uint8_t color, uint timer) {
     return (((uint32_t) color) * timer) / (LED_TIMER_PERIOD_TICKS / 2);
 }
 
-/**
- * @brief Calculates and returns the new color value based on the color rising and the flash mode of the LED driver.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param color[in] The current color value that you have.
- * @param timer[in] The value that will be taken as the time that you want to find the new color at.
- *
- * @return uint The next color that would be given the ```timer```'s argued time and the argued ```color``` value.
- */
+// stub
+led_force_inline void _calculate_breathe_total_rising_fade(led_rgb_t *obj, uint timer) {
+    obj->red = _calculate_breathe_rising_fade(obj->red, timer);
+    obj->green = _calculate_breathe_rising_fade(obj->green, timer);
+    obj->blue = _calculate_breathe_rising_fade(obj->blue, timer);
+}
+
 led_force_inline uint _calculate_flash_rising_fade(uint8_t color, uint timer) {
     return (((uint32_t) color) * timer / (LED_FLASH_PULSE_PERIOD / 2));
 }
 
-/**
- * @brief Calculates and returns the new color value based on the color fading and the breathe mode of the LED driver.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param color[in] The current color value that you have.
- * @param timer[in] The value that will be taken as the time that you want to find the new color at.
- *
- * @return uint The next color that would be given the ```timer```'s argued time and the argued ```color``` value.
- */
+// stub
+led_force_inline void _calculate_flash_total_rising_fade(led_rgb_t *obj, uint timer) {
+    obj->red = _calculate_flash_rising_fade(obj->red, timer);
+    obj->green = _calculate_flash_rising_fade(obj->green, timer);
+    obj->blue = _calculate_flash_rising_fade(obj->blue, timer);
+}
+
 led_force_inline uint _calculate_breathe_falling_fade(uint8_t color, uint timer) {
     return (color) - (((uint32_t) color) * (timer - (LED_TIMER_PERIOD_TICKS / 2)) / (LED_TIMER_PERIOD_TICKS / 2));
 }
 
-/**
- * @brief Calculates and returns the new color value based on the color fading and the fade mode of the LED driver.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param color[in] The current color value that you have.
- * @param timer[in] The value that will be taken as the time that you want to find the new color at.
- *
- * @return uint The next color that would be given the ```timer```'s argued time and the argued ```color``` value.
- */
+// stub
+led_force_inline void _calculate_breathe_total_falling_fade(led_rgb_t *obj, uint timer) {
+    obj->red = _calculate_breathe_falling_fade(obj->red, timer);
+    obj->green = _calculate_breathe_falling_fade(obj->green, timer);
+    obj->blue = _calculate_breathe_falling_fade(obj->blue, timer);
+}
+
 led_force_inline uint _calculate_flash_falling_fade(uint8_t color, uint timer) {
     return (color) - (((uint32_t) color) * (timer - (LED_FLASH_PULSE_PERIOD / 2)) / (LED_FLASH_PULSE_PERIOD / 2));
 }
 
-/**
- * @brief Updates the ```obj``` pointer variable to have its member variables be equal to the values argued as red,
- *        green, and blue.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param obj[in,out] The pointer of the rgb saved values that will be modified.
- * @param red[in] The new red color value.
- * @param green[in] The new green color value.
- * @param blue[in] The new blue color value.
- */
+// stub
+led_force_inline void _calculate_flash_total_falling_fade(led_rgb_t *obj, uint timer) {
+    obj->red = _calculate_flash_falling_fade(obj->red, timer);
+    obj->green = _calculate_flash_falling_fade(obj->green, timer);
+    obj->blue = _calculate_flash_falling_fade(obj->blue, timer);
+}
+
 led_force_inline void _update_rgb_struct_vals(led_rgb_t *obj, uint8_t red, uint8_t green, uint8_t blue) {
     obj->red = red;
     obj->green = green;
     obj->blue = blue;
 }
 
-/**
- * @brief Predicts the temperature factor that will affect the brightness of the LEDs.
- *
- * @note Internal function. The exact implementation is subject to change if deemed worthy.
- *
- * @param current_temperature[in] The current temperature that is recorded from the Aluminum LED board.
- *
- * @return float The temperature factor that will affect the lights, unclamped.
- */
 led_force_inline float _led_calculate_new_tmp_factor(float current_temperature) {
     return (float) (-1.0f / (MAX_OPERATING_TEMPERATURE_C - BASE_OPERATING_TEMPERATURE_C)) * current_temperature +
            (MAX_OPERATING_TEMPERATURE_C * 1.0f) / (MAX_OPERATING_TEMPERATURE_C - BASE_OPERATING_TEMPERATURE_C);
 }
 
 void update_led_status() {
-    led_rgb_t runtime_led_values = { 0, 0, 0 };
-
-    if (led_mode == MODE_FAST_FLASH || led_mode == MODE_SLOW_FLASH) {
-        uint flash_period = (led_mode == MODE_FAST_FLASH) ? LED_FAST_FLASH_PERIOD : LED_SLOW_FLASH_PERIOD;
-
-        if (led_timer % flash_period < (flash_period / 2)) {
-            runtime_led_values = (led_rgb_t) { rgb_target.red, rgb_target.green, rgb_target.blue };
-        }
-        else {
-            runtime_led_values = (led_rgb_t) { 0 };
-        }
-    }
-
-    if (led_mode == MODE_BREATH) {
-        if (led_timer % LED_TIMER_PERIOD_TICKS < (LED_TIMER_PERIOD_TICKS / 2)) {
-            runtime_led_values = (led_rgb_t) { _calculate_breathe_rising_fade(rgb_target.red, led_timer),
-                                               _calculate_breathe_rising_fade(rgb_target.green, led_timer),
-                                               _calculate_breathe_rising_fade(rgb_target.blue, led_timer) };
-        }
-        else {
-            runtime_led_values = (led_rgb_t) { _calculate_breathe_falling_fade(rgb_target.red, led_timer),
-                                               _calculate_breathe_falling_fade(rgb_target.green, led_timer),
-                                               _calculate_breathe_falling_fade(rgb_target.blue, led_timer) };
-        }
-        runtime_led_values = (led_rgb_t) { SQUARE(runtime_led_values.red), SQUARE(runtime_led_values.green),
-                                           SQUARE(runtime_led_values.blue) };
-    }
+    // shared variables here maybe
+    led_rgb_t runtime_led_values = (led_rgb_t) { 0, 0, 0 };
 
     if (led_mode == MODE_SOLID) {
-        runtime_led_values.red = rgb_target.red;
-        runtime_led_values.green = rgb_target.green;
-        runtime_led_values.blue = rgb_target.blue;
+        // runtime_led_values.red = rgb_target.red;
+        // runtime_led_values.green = rgb_target.green;
+        // runtime_led_values.blue = rgb_target.blue;
+        _update_rgb_struct_vals(&runtime_led_values, rgb_target.red, rgb_target.green, rgb_target.blue);
     }
     else if (led_mode == MODE_FAST_FLASH || led_mode == MODE_SLOW_FLASH) {
         uint flash_period = (led_mode == MODE_FAST_FLASH ? LED_FAST_FLASH_PERIOD : LED_SLOW_FLASH_PERIOD);
         if (led_timer % flash_period < (flash_period / 2)) {
-            runtime_led_values.red = rgb_target.red;
-            runtime_led_values.green = rgb_target.green;
-            runtime_led_values.blue = rgb_target.blue;
+            // runtime_led_values.red = rgb_target.red;
+            // runtime_led_values.green = rgb_target.green;
+            // runtime_led_values.blue = rgb_target.blue;
+            _update_rgb_struct_vals(&runtime_led_values, rgb_target.red, rgb_target.green, rgb_target.blue);
         }
         else {
             // Set blank
-            runtime_led_values.red = runtime_led_values.green = runtime_led_values.blue = 0;
+            // runtime_led_values.red = runtime_led_values.green = runtime_led_values.blue = 0;
+            _update_rgb_struct_vals(&runtime_led_values, 0, 0, 0);
         }
     }
     else if (led_mode == MODE_BREATH) {
         if (led_timer % LED_TIMER_PERIOD_TICKS < (LED_TIMER_PERIOD_TICKS / 2)) {
-            runtime_led_values.red = _calculate_breathe_rising_fade(rgb_target.red, led_timer);
-            runtime_led_values.green = _calculate_breathe_rising_fade(rgb_target.green, led_timer);
-            runtime_led_values.blue = _calculate_breathe_rising_fade(rgb_target.blue, led_timer);
+            // runtime_led_values.red = _calculate_breathe_rising_fade(rgb_target.red, led_timer);
+            // runtime_led_values.green = _calculate_breathe_rising_fade(rgb_target.green, led_timer);
+            // runtime_led_values.blue = _calculate_breathe_rising_fade(rgb_target.blue, led_timer);
+            _calculate_breathe_total_rising_fade(&runtime_led_values, led_timer);
         }
         else {
-            runtime_led_values.red = _calculate_breathe_falling_fade(rgb_target.red, led_timer);
-            runtime_led_values.green = _calculate_breathe_falling_fade(rgb_target.green, led_timer);
-            runtime_led_values.blue = _calculate_breathe_falling_fade(rgb_target.blue, led_timer);
+            // runtime_led_values.red = _calculate_breathe_falling_fade(rgb_target.red, led_timer);
+            // runtime_led_values.green = _calculate_breathe_falling_fade(rgb_target.green, led_timer);
+            // runtime_led_values.blue = _calculate_breathe_falling_fade(rgb_target.blue, led_timer);
+            _calculate_breathe_total_falling_fade(&runtime_led_values, led_timer);
         }
-        runtime_led_values.red = SQUARE(runtime_led_values.red);
-        runtime_led_values.green = SQUARE(runtime_led_values.green);
-        runtime_led_values.blue = SQUARE(runtime_led_values.blue);
+        // runtime_led_values.red = SQUARE(runtime_led_values.red);
+        // runtime_led_values.green = SQUARE(runtime_led_values.green);
+        // runtime_led_values.blue = SQUARE(runtime_led_values.blue);
+        _update_rgb_struct_vals(&runtime_led_values, SQUARE(runtime_led_values.red), SQUARE(runtime_led_values.green),
+                                SQUARE(runtime_led_values.blue));
     }
     else {
         // Set blank
-        runtime_led_values.red = runtime_led_values.blue = runtime_led_values.green = 0;  // this seems a little silly
+        runtime_led_values = (led_rgb_t) { 0 };  // this seems a little silly
+        // runtime_led_values.red = runtime_led_values.green = runtime_led_values.blue = 0;
     }
     led_timer = (led_timer + 1) % LED_TIMER_PERIOD_TICKS;  // Tick the timer
 
@@ -290,14 +235,16 @@ void update_led_status() {
     if (flash_active) {
         // First compute color for this round of flashing
         if (flash_timer % LED_FLASH_PULSE_PERIOD < (LED_FLASH_PULSE_PERIOD / 2)) {
-            runtime_led_values.red = _calculate_flash_rising_fade(rgb_flash_target.red, flash_timer);
-            runtime_led_values.green = _calculate_flash_rising_fade(rgb_flash_target.green, flash_timer);
-            runtime_led_values.blue = _calculate_flash_rising_fade(rgb_flash_target.blue, flash_timer);
+            // runtime_led_values.red = _calculate_flash_rising_fade(rgb_flash_target.red, flash_timer);
+            // runtime_led_values.green = _calculate_flash_rising_fade(rgb_flash_target.green, flash_timer);
+            // runtime_led_values.blue = _calculate_flash_rising_fade(rgb_flash_target.blue, flash_timer);
+            _calculate_flash_total_rising_fade(&runtime_led_values, flash_timer);
         }
         else {
-            runtime_led_values.red = _calculate_flash_falling_fade(rgb_flash_target.red, flash_timer);
-            runtime_led_values.green = _calculate_flash_falling_fade(rgb_flash_target.green, flash_timer);
-            runtime_led_values.blue = _calculate_flash_falling_fade(rgb_flash_target.blue, flash_timer);
+            // runtime_led_values.red = _calculate_flash_falling_fade(rgb_flash_target.red, flash_timer);
+            // runtime_led_values.green = _calculate_flash_falling_fade(rgb_flash_target.green, flash_timer);
+            // runtime_led_values.blue = _calculate_flash_falling_fade(rgb_flash_target.blue, flash_timer);
+            _calculate_flash_total_falling_fade(&runtime_led_values, flash_timer);
         }
 
         // Then compute the next timer and count values
@@ -313,7 +260,8 @@ void update_led_status() {
 
     // Clear color output if LEDs are disabled
     if (!led_enabled) {
-        runtime_led_values.red = runtime_led_values.green = runtime_led_values.blue = 0;
+        // runtime_led_values.red = runtime_led_values.green = runtime_led_values.blue = 0;
+        _update_rgb_struct_vals(&runtime_led_values, 0, 0, 0);
     }
 
     // Use brightness dictated by depth management
@@ -330,12 +278,13 @@ void update_led_status() {
         max_brightness = 0.0f;
 
     _update_rgb_struct_vals(&rgb_last, runtime_led_values.red, runtime_led_values.green, runtime_led_values.blue);
-
     last_max_brightness = max_brightness;
 
     // Allow singleton flashes every LOOPS_PER_SINGLETON iterations
-    if (next_singleton > 0)
+    if (next_singleton > 0) {
         next_singleton--;
+        return;
+    }
 
     // Transmit data
     led_set_rgb(runtime_led_values.red, runtime_led_values.green, runtime_led_values.blue,
@@ -349,7 +298,6 @@ void monitor_depth() {
 }
 
 static bool handle_singleton_flash(__unused repeating_timer_t *rt) {
-    // literally nothing changed btw:
     if (next_singleton > 0 || !do_singleton)  // Singleton not allowed
         return true;
 
@@ -406,37 +354,15 @@ void ledc_init() {
     add_repeating_timer_ms(CONTROLLER_WATCHDOG_PERIOD_MS, controller_satisfy_watchdog, NULL,
                            &controller_watchdog_timer);
 
-    // hard_assert(add_repeating_timer_ms(LED_UPDATE_INTERVAL_MS, update_led_status, NULL, &status_update_timer));
-
-    //
-    // wait a minute this is here...
-    //
-    //
     add_repeating_timer_ms(SINGLETON_FLASH_PERIOD_MS, handle_singleton_flash, NULL, &singleton_flash_timer);
-
-    //
-    //
-    //
-
-    // TESTING ROS STUFF:
-    // add_repeating_timer_ms(DEPTH_MONITOR_PERIOD_MS, monitor_depth, NULL, &depth_monitor_timer);
-
-    // hard_assert(
-    //     add_repeating_timer_ms(TEMPERATURE_MONITOR_PERIOD_MS, monitor_temperature, NULL,
-    //     &temperature_monitor_timer));
-
-    // add_repeating_timer_ms(TEMP_AND_DEPTH_MONITOR_PERIOD_MS, monitor_depth, NULL, &depth_monitor_timer);
-
-    // hard_assert(add_repeating_timer_ms(TEMP_AND_DEPTH_MONITOR_PERIOD_MS, monitor_temperature, NULL,
-    //                                    &temperature_monitor_timer));
 }
 
 void led_set(status_mode mode, uint8_t red, uint8_t green, uint8_t blue) {
-    // uint32_t prev_interrupts = save_and_disable_interrupts();
+    uint32_t prev_interrupts = save_and_disable_interrupts();
     led_timer = 0;
     led_mode = mode;
     _update_rgb_struct_vals(&rgb_target, red, green, blue);
-    // restore_interrupts(prev_interrupts);
+    restore_interrupts(prev_interrupts);
 }
 
 void led_flash(uint8_t red, uint8_t green, uint8_t blue) {
@@ -451,6 +377,14 @@ void led_singleton(uint8_t red, uint8_t green, uint8_t blue) {
     do_singleton = false;
     _update_rgb_struct_vals(&rgb_singleton_target, red, green, blue);
     do_singleton = true;
+}
+
+void led_enable(void) {
+    led_enabled = true;
+}
+
+void led_disable(void) {
+    led_enabled = false;
 }
 
 void led_depth_set(float depth) {

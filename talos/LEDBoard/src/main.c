@@ -158,7 +158,7 @@ static void tick_background_tasks() {
         monitor_temperature();
     }
 
-    if (timer_ready(&next_led_update, LED_UPDATE_INTERVAL_MS, true)) {
+    if (timer_ready(&next_led_update, LED_UPDATE_INTERVAL_MS, false)) {  // should be true
         update_led_status();
     }
 }

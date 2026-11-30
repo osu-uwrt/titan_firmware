@@ -199,8 +199,6 @@ void buck_set_peak_current(uint controller, uint buck, uint current) {
     spi_write(controller, 0x02, correct_parity_bit(spi_val, false), &gs);
 }
 
-// I think this one needs updated to the patent
-// uint is a lot of data that could be uint8_t or shrunk down
 static void rgb_to_rgbw(uint *r, uint *g, uint *b, uint *w) {
     // old code:
     // *w = MIN(*r, MIN(*g, *b));
@@ -209,22 +207,18 @@ static void rgb_to_rgbw(uint *r, uint *g, uint *b, uint *w) {
     // *g -= *w;
     // *b -= *w;
 
-    // float -> higher ints?
-
     uint min = MIN(*r, MIN(*g, *b));
     uint max = MAX(*r, MAX(*g, *b));
     float saturation = (max == 0) ? 0 : ((max - min) / max);
 
     // red, green, blue stay unchanged due to the documentation
 
-    float temporary_white_value = ((1 - saturation) * (1 - ALPHA) + ALPHA) * max;  // value is between [0,1]
-    // the previous comment is a lie, it is between [0,max] but the paper said so
+    float temporary_white_value =
+        ((1 - saturation) * (1 - ALPHA) + ALPHA) * max;  // [0,max] value, but coefficient is [0-1]
 
     *w = (uint) temporary_white_value;
 }
 
-// void led_set_rgb(uint r, uint g, uint b, float maxBrightness) {
-//     uint w;
 void led_set_rgb(uint r, uint g, uint b, float maxBrightness) {
     uint w;
     rgb_to_rgbw(&r, &g, &b, &w);
