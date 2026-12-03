@@ -11,7 +11,8 @@
         "${workspaceFolder}/tools/canmore_cli/",
         "${workspaceFolder}/SBCBoard",
         "${workspaceFolder}/lilboat/HBridgeBoard/",
-        "${workspaceFolder}/lilboat/PoHalfBoard/"
+        "${workspaceFolder}/lilboat/PoHalfBoard/",
+        "${workspaceFolder}/lilboat/JustLeakDetect/"
     ],
     "cmake.configureOnOpen": true,
     "cmake.generator": "Unix Makefiles",
