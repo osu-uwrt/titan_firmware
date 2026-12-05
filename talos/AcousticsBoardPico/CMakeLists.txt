@@ -47,6 +47,8 @@ titan_use_upload_tool(pico_sdk_example)
 # Define linking and targets
 pico_add_extra_outputs(pico_sdk_example)
 target_link_libraries(pico_sdk_example PUBLIC
+    hardware_dma
+    hardware_timer
     hardware_pio
     pico_stdlib
 )
