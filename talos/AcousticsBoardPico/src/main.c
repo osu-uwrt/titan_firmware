@@ -17,13 +17,10 @@
 static volatile uint32_t dma_samples[DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_ENTRIES * sizeof(uint32_t))));
 static volatile dma_timestamps[DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_ENTRIES * sizeof(uint32_t))));
 
-const uint RX_WAIT_TIME_MS = 1000;
 const uint PRINT_SAMPLE_TIME_MS = 1000;
-absolute_time_t rx_wait_time = { 0 };
 absolute_time_t print_sample_time = { 0 };
 
 // RX FIFO is joined with the TX FIFO, giving 8 entries
-#define ADC_FIFO_DEPTH 8
 #define ADC_MAX 65535
 #define V_MAX 5
 
@@ -64,42 +61,6 @@ void setup_dma(PIO pio, uint sm) {
     dma_channel_start(sample_chan);
 }
 
-/**
- * @brief Get samples from the ADC. Waits for Rx to be full (8 samples)
- *
- * Returns samples as all 0s if Rx is not filling
- *
- * @param pio
- * @param sm
- * @param samples
- */
-void get_sample_from_adc(PIO pio, uint sm, uint16_t samples[ADC_FIFO_DEPTH]) {
-    // Discard stale samples so the returned set is contiguous and fresh
-    while (!pio_sm_is_rx_fifo_full(pio, sm)) {
-        tight_loop_contents();
-        if (time_reached(rx_wait_time)) {
-            memset(samples, 0, sizeof(uint16_t) * ADC_FIFO_DEPTH);
-            return;
-        }
-    }
-
-    pio_sm_clear_fifos(pio, sm);
-    rx_wait_time = make_timeout_time_ms(RX_WAIT_TIME_MS);
-
-    while (!pio_sm_is_rx_fifo_full(pio, sm)) {
-        tight_loop_contents();
-        if (time_reached(rx_wait_time)) {
-            memset(samples, 0, sizeof(uint16_t) * ADC_FIFO_DEPTH);
-            return;
-        }
-    }
-
-    // Autopush shifts left by 16, so each sample sits in the low 16 bits
-    for (int i = 0; i < ADC_FIFO_DEPTH; i++) {
-        samples[i] = (uint16_t) pio_sm_get(pio, sm);
-    }
-}
-
 int main() {
     watchdog_enable(5000, true);
     stdio_init_all();
@@ -116,18 +77,15 @@ int main() {
     pio_adc_sample_init(pio, sm, offset, sclk, cs, sdo, sclk_hz);
     setup_dma(pio, sm);
 
-    uint16_t samples[ADC_FIFO_DEPTH];
-
     while (true) {
         watchdog_update();
-        // get_sample_from_adc(pio, sm, samples);
         if (time_reached(print_sample_time)) {
             print_sample_time = make_timeout_time_ms(PRINT_SAMPLE_TIME_MS);
             for (int i = 1; i < DMA_RING_ENTRIES; i++) {
                 float volt = (dma_samples[i] / (ADC_MAX * 1.0)) * V_MAX;
                 printf("Voltage: %.2f, Time: %d", volt, dma_timestamps[i]);
+                printf("\n");
             }
-            printf("\n");
         }
     }
 
