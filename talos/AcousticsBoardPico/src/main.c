@@ -11,16 +11,41 @@
 #include <stdio.h>
 #include <string.h>
 
-// DMA ring buffers. Each must be aligned to its size for the DMA write ring to wrap correctly
+// One ADC per state machine on pio0. The primary SMs drive CS/SCLK, while the secondary SMs only
+// read SDO and run in lockstep with the primaries. Their CS/SCLK pins are dummies (30/31 are not
+// bonded out on the RP2040), since side-set still needs somewhere to point.
+#define NUM_ADCS 4
+#define DUMMY_CS_PIN 30
+#define DUMMY_SCLK_PIN 31
+
+typedef struct {
+    uint sm;
+    bool primary;
+    uint cs;
+    uint sclk;
+    uint sdo;
+} adc_config_t;
+
+static const adc_config_t adcs[NUM_ADCS] = {
+    { .sm = 0, .primary = true, .cs = 0, .sclk = 1, .sdo = 2 },
+    { .sm = 1, .primary = true, .cs = 3, .sclk = 4, .sdo = 5 },
+    { .sm = 2, .primary = false, .cs = DUMMY_CS_PIN, .sclk = DUMMY_SCLK_PIN, .sdo = 6 },
+    { .sm = 3, .primary = false, .cs = DUMMY_CS_PIN, .sclk = DUMMY_SCLK_PIN, .sdo = 7 },
+};
+
+// DMA ring buffers, one sample ring and one timestamp ring per SM. Each ring must be aligned to its
+// size for the DMA write ring to wrap correctly. Every row is exactly one ring in size, so aligning
+// the whole array aligns every row.
 #define DMA_RING_ENTRIES 8
 #define DMA_RING_SIZE_BITS 5  // log2(DMA_RING_ENTRIES * sizeof(uint32_t))
-static volatile uint32_t dma_samples[DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_ENTRIES * sizeof(uint32_t))));
-static volatile dma_timestamps[DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_ENTRIES * sizeof(uint32_t))));
+#define DMA_RING_BYTES (DMA_RING_ENTRIES * sizeof(uint32_t))
+static volatile uint32_t dma_samples[NUM_ADCS][DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_BYTES)));
+static volatile uint32_t dma_timestamps[NUM_ADCS][DMA_RING_ENTRIES] __attribute__((aligned(DMA_RING_BYTES)));
 
 const uint PRINT_SAMPLE_TIME_MS = 1000;
 absolute_time_t print_sample_time = { 0 };
 
-// RX FIFO is joined with the TX FIFO, giving 8 entries
+// ADC values to print read voltage instead of a bunch of bits
 #define ADC_MAX 65535
 #define V_MAX 5
 
@@ -33,8 +58,10 @@ absolute_time_t print_sample_time = { 0 };
  *
  * @param pio
  * @param sm
+ * @param samples Sample ring buffer, DMA_RING_ENTRIES long and aligned to DMA_RING_BYTES
+ * @param timestamps Timestamp ring buffer, DMA_RING_ENTRIES long and aligned to DMA_RING_BYTES
  */
-void setup_dma(PIO pio, uint sm) {
+void setup_dma(PIO pio, uint sm, volatile uint32_t *samples, volatile uint32_t *timestamps) {
     uint sample_chan = dma_claim_unused_channel(true);
     uint time_chan = dma_claim_unused_channel(true);
 
@@ -46,7 +73,7 @@ void setup_dma(PIO pio, uint sm) {
     channel_config_set_ring(&time_cfg, true, DMA_RING_SIZE_BITS);
     channel_config_set_dreq(&time_cfg, pio_get_dreq(pio, sm, false));
     channel_config_set_chain_to(&time_cfg, sample_chan);
-    dma_channel_configure(time_chan, &time_cfg, dma_timestamps, &timer_hw->timerawl, 1, false);
+    dma_channel_configure(time_chan, &time_cfg, timestamps, &timer_hw->timerawl, 1, false);
 
     // Sample channel: Runs right after timer channel
     dma_channel_config sample_cfg = dma_channel_get_default_config(sample_chan);
@@ -56,9 +83,34 @@ void setup_dma(PIO pio, uint sm) {
     channel_config_set_ring(&sample_cfg, true, DMA_RING_SIZE_BITS);
     channel_config_set_dreq(&sample_cfg, DREQ_FORCE);
     channel_config_set_chain_to(&sample_cfg, time_chan);
-    dma_channel_configure(sample_chan, &sample_cfg, dma_samples, &pio->rxf[sm], 1, false);
+    dma_channel_configure(sample_chan, &sample_cfg, samples, &pio->rxf[sm], 1, false);
 
     dma_channel_start(sample_chan);
+}
+
+/**
+ * @brief Initialize every ADC state machine and its DMA channels. The SMs are left disabled so they
+ * can be started in sync.
+ *
+ * @param pio
+ * @param offset Program offset of adc_sample in the PIO's instruction memory
+ * @param sclk_hz
+ * @return Mask of the initialized state machines
+ */
+uint setup_adcs(PIO pio, uint offset, uint sclk_hz) {
+    uint sm_mask = 0;
+    for (uint i = 0; i < NUM_ADCS; i++) {
+        const adc_config_t *adc = &adcs[i];
+        if (adc->primary) {
+            pio_adc_primary_init(pio, adc->sm, offset, adc->sclk, adc->cs, adc->sdo, sclk_hz);
+        }
+        else {
+            pio_adc_secondary_init(pio, adc->sm, offset, adc->sclk, adc->cs, adc->sdo, sclk_hz);
+        }
+        setup_dma(pio, adc->sm, dma_samples[i], dma_timestamps[i]);
+        sm_mask |= 1u << adc->sm;
+    }
+    return sm_mask;
 }
 
 int main() {
@@ -67,24 +119,20 @@ int main() {
     printf("%s\n", FULL_BUILD_TAG);
 
     PIO pio = pio0;
-    uint sm = 0;
-    uint cs = 0;
-    uint sclk = 1;
-    uint sdo = 2;
-    uint sclk_hz = 1000000;  // 1 Mhz
+    uint sclk_hz = 32000000;  // 32 Mhz
     uint offset = pio_add_program(pio, &adc_sample_program);
-
-    pio_adc_sample_init(pio, sm, offset, sclk, cs, sdo, sclk_hz);
-    setup_dma(pio, sm);
+    uint sm_mask = setup_adcs(pio, offset, sclk_hz);
+    pio_enable_sm_mask_in_sync(pio, sm_mask);
 
     while (true) {
         watchdog_update();
         if (time_reached(print_sample_time)) {
             print_sample_time = make_timeout_time_ms(PRINT_SAMPLE_TIME_MS);
-            for (int i = 1; i < DMA_RING_ENTRIES; i++) {
-                float volt = (dma_samples[i] / (ADC_MAX * 1.0)) * V_MAX;
-                printf("Voltage: %.2f, Time: %d", volt, dma_timestamps[i]);
-                printf("\n");
+            for (uint adc = 0; adc < NUM_ADCS; adc++) {
+                for (int i = 1; i < DMA_RING_ENTRIES; i++) {
+                    float volt = (dma_samples[adc][i] / (ADC_MAX * 1.0)) * V_MAX;
+                    printf("ADC %u Voltage: %.2f, Time: %lu\n", adc, volt, dma_timestamps[adc][i]);
+                }
             }
         }
     }
