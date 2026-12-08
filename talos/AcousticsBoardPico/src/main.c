@@ -128,6 +128,7 @@ int main() {
     while (true) {
         watchdog_update();
         if (time_reached(print_sample_time)) {
+            pio_set_sm_mask_enabled(pio, 0x0F, false);
             print_sample_time = make_timeout_time_ms(PRINT_SAMPLE_TIME_MS);
             for (uint line = 0; line < NUM_SAMPLE_LINES; line++) {
                 for (int i = 1; i < DMA_RING_ENTRIES; i++) {
@@ -135,6 +136,7 @@ int main() {
                     printf("Sample line %u Voltage: %.2f, Time: %lu\n", line, volt, dma_timestamps[line][i]);
                 }
             }
+            pio_set_sm_mask_enabled(pio, 0x0F, true);
         }
     }
 
